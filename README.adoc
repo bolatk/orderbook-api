@@ -1,31 +1,84 @@
-= Orderbook-api
+= Orderbook-api: матчинг-движок на Aeron
 
+image:https://img.shields.io/badge/aeron-1.52.2-blue.svg[link="https://github.com/aeron-io/aeron"]
+image:https://img.shields.io/badge/java-17-orange.svg[]
 image:https://img.shields.io/badge/vert.x-4.5.10-purple.svg[link="https://vertx.io"]
 
-This application was generated using http://start.vertx.io
+Низколатентный матчинг-движок лимитного стакана с приоритетом «цена — время»,
+обменивающийся сообщениями через https://github.com/aeron-io/aeron[Aeron]
+(IPC или UDP), плюс нагрузочная обвязка для замера задержки и пропускной
+способности.
 
-== Building
+Возможности «как на бирже»:
 
-To launch your tests:
-```
-./mvnw clean test
-```
+* Типы заявок: `LIMIT`, `MARKET`.
+* Time-in-force: `GTC`, `IOC`, `FOK`.
+* `POST_ONLY` (только добавление ликвидности), отмена по `orderId` за O(1).
+* Несколько инструментов (`MatchingEngine` — стакан на `symbolId`).
+* Self-trade prevention по `ownerId`.
+* Отчёты `FILLED/PARTIALLY_FILLED/RESTING/CANCELED/REJECTED` + причина отказа.
 
-To package your application:
-```
-./mvnw clean package
-```
+== Устройство
 
-To run your application:
-```
-./mvnw clean compile exec:java
-```
+[source]
+----
+издатель заявок ──NEW_ORDER──▶ Aeron ingress ──▶ MatchingEngineService ──REPORT──▶ Aeron egress ──▶ консьюмер
+   (LatencyBenchmark)          (stream 10)         (OrderBook, 1 поток)             (stream 20)      (HdrHistogram)
+----
 
-== Help
+[cols="1,3"]
+|===
+| Слой | Классы
+
+| Движок    | `engine/MatchingEngine`, `OrderBook`, `Order`, `Side`, `OrderType`, `TimeInForce`, `OrderStatus`, `RejectReason`, `MatchResult`, `TradeListener`
+| Протокол  | `message/OrderCodec` — фиксированные 56 байт, zero-copy на буферах Agrona
+| Транспорт | `aeron/AeronConfig`, `aeron/MatchingEngineService` (Agrona `Agent`)
+| Бенчмарк  | `bench/LatencyBenchmark`, `bench/EgressConsumer`
+|===
+
+Подробности архитектуры и методологии — в link:docs/ARCHITECTURE.md[docs/ARCHITECTURE.md].
+
+== Сборка и тесты
+
+[source,bash]
+----
+mvn clean test        # 39 тестов: матчинг, типы заявок/TIF, отмена, STP, кодек
+mvn clean package     # fat-jar
+----
+
+== Нагрузочный бенчмарк
+
+[source,bash]
+----
+scripts/run-benchmark.sh ipc      # IPC (разделяемая память)
+scripts/run-benchmark.sh udp      # UDP (localhost-петля)
+
+# свой профиль нагрузки
+scripts/run-benchmark.sh ipc -Dorderbook.latency.rate=100000 -Dorderbook.throughput.messages=2000000
+----
+
+Результаты пишутся в `target/benchmark/results-<transport>.json`. Скрипт сам
+проставляет обязательные для Aeron/Java 17 флаги `--add-opens`.
+
+== Результаты
+
+Замер на 10-ядерном arm64 (см. полный разбор в
+link:docs/BENCHMARK_REPORT.md[docs/BENCHMARK_REPORT.md] и интерактивный HTML-отчёт
+link:docs/benchmark-report.html[docs/benchmark-report.html]):
+
+[cols="1,1,1",options="header"]
+|===
+| Метрика | IPC | UDP (loopback)
+
+| p50 round-trip     | 0.62 µs           | 50.8 µs
+| p90 round-trip     | 3.3 µs            | 90.9 µs
+| Пропускная способность | 4.12 млн msg/s | 1.60 млн msg/s
+|===
+
+NOTE: p50 и throughput воспроизводимы; хвост (p90+) на ноутбуке определяется дрожанием ОС/GC — см. отчёт.
+
+== Ссылки
 
 * https://vertx.io/docs/[Vert.x Documentation]
-* https://stackoverflow.com/questions/tagged/vert.x?sort=newest&pageSize=15[Vert.x Stack Overflow]
-* https://groups.google.com/forum/?fromgroups#!forum/vertx[Vert.x User Group]
-* https://discord.gg/6ry7aqPWXy[Vert.x Discord]
-
-
+* https://github.com/aeron-io/aeron/wiki[Aeron Wiki]
+* https://github.com/HdrHistogram/HdrHistogram[HdrHistogram]
