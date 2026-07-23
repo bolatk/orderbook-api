@@ -18,6 +18,9 @@
 
     <vertx.version>4.5.10</vertx.version>
     <junit-jupiter.version>5.9.1</junit-jupiter.version>
+    <aeron.version>1.52.2</aeron.version>
+    <agrona.version>2.5.0</agrona.version>
+    <hdrhistogram.version>2.2.2</hdrhistogram.version>
 
     <main.verticle>com.akaibo.orderbook.MainVerticle</main.verticle>
     <launcher.class>io.vertx.core.Launcher</launcher.class>
@@ -39,6 +42,30 @@
     <dependency>
       <groupId>io.vertx</groupId>
       <artifactId>vertx-web</artifactId>
+    </dependency>
+
+    <!-- Aeron: транспорт с низкой задержкой (IPC / UDP). aeron-driver тянет aeron-client + agrona. -->
+    <dependency>
+      <groupId>io.aeron</groupId>
+      <artifactId>aeron-driver</artifactId>
+      <version>${aeron.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>io.aeron</groupId>
+      <artifactId>aeron-client</artifactId>
+      <version>${aeron.version}</version>
+    </dependency>
+    <!-- Agrona: буферы вне кучи, кольцевые буферы, idle-стратегии. -->
+    <dependency>
+      <groupId>org.agrona</groupId>
+      <artifactId>agrona</artifactId>
+      <version>${agrona.version}</version>
+    </dependency>
+    <!-- HdrHistogram: запись перцентилей задержки без coordinated omission. -->
+    <dependency>
+      <groupId>org.hdrhistogram</groupId>
+      <artifactId>HdrHistogram</artifactId>
+      <version>${hdrhistogram.version}</version>
     </dependency>
 
     <dependency>
@@ -99,6 +126,15 @@
       <plugin>
         <artifactId>maven-surefire-plugin</artifactId>
         <version>${maven-surefire-plugin.version}</version>
+        <configuration>
+          <!-- Agrona/Aeron требуют доступ к внутренним API JDK (см. docs/ARCHITECTURE.md) -->
+          <argLine>
+            --add-opens java.base/sun.nio.ch=ALL-UNNAMED
+            --add-opens java.base/java.nio=ALL-UNNAMED
+            --add-opens java.base/java.lang.reflect=ALL-UNNAMED
+            --add-opens java.base/jdk.internal.misc=ALL-UNNAMED
+          </argLine>
+        </configuration>
       </plugin>
       <plugin>
         <groupId>org.codehaus.mojo</groupId>

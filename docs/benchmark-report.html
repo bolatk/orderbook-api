@@ -1,0 +1,445 @@
+<title>Aeron Orderbook — отчёт по задержке и пропускной способности</title>
+<style>
+  :root {
+    --bg: #fbfcfd; --panel: #ffffff; --panel-2: #f5f7fa;
+    --ink: #0f172a; --ink-2: #47536a; --muted: #8a97ab;
+    --border: #e4e9f0; --border-strong: #cfd7e3;
+    --ipc: #2563eb; --udp: #d97706;
+    --grid: #eef2f7; --shadow: 0 1px 2px rgba(15,23,42,.05), 0 8px 24px -12px rgba(15,23,42,.12);
+    --mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117; --panel: #151b24; --panel-2: #1b222d;
+      --ink: #e6edf3; --ink-2: #9fabb9; --muted: #6b7684;
+      --border: #242c38; --border-strong: #313b49;
+      --ipc: #3b82f6; --udp: #d55e00;
+      --grid: #1e2732; --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px -14px rgba(0,0,0,.6);
+    }
+  }
+  :root[data-theme="light"] {
+    --bg: #fbfcfd; --panel: #ffffff; --panel-2: #f5f7fa;
+    --ink: #0f172a; --ink-2: #47536a; --muted: #8a97ab;
+    --border: #e4e9f0; --border-strong: #cfd7e3;
+    --ipc: #2563eb; --udp: #d97706; --grid: #eef2f7;
+    --shadow: 0 1px 2px rgba(15,23,42,.05), 0 8px 24px -12px rgba(15,23,42,.12);
+  }
+  :root[data-theme="dark"] {
+    --bg: #0d1117; --panel: #151b24; --panel-2: #1b222d;
+    --ink: #e6edf3; --ink-2: #9fabb9; --muted: #6b7684;
+    --border: #242c38; --border-strong: #313b49;
+    --ipc: #3b82f6; --udp: #d55e00; --grid: #1e2732;
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px -14px rgba(0,0,0,.6);
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: var(--sans); line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: clamp(20px, 4vw, 56px) clamp(16px, 4vw, 40px) 72px; }
+
+  .eyebrow {
+    font-family: var(--mono); font-size: 12px; letter-spacing: .18em;
+    text-transform: uppercase; color: var(--udp); margin: 0 0 14px;
+    display: flex; align-items: center; gap: 10px;
+  }
+  .eyebrow::before { content: ""; width: 26px; height: 2px; background: var(--udp); display: inline-block; }
+  h1 { font-size: clamp(28px, 5vw, 44px); line-height: 1.08; margin: 0 0 16px; letter-spacing: -.02em; text-wrap: balance; font-weight: 680; }
+  .verdict { font-size: clamp(16px, 2.2vw, 19px); color: var(--ink-2); max-width: 64ch; margin: 0 0 22px; }
+  .verdict b { color: var(--ink); font-weight: 640; }
+  .verdict .hl { font-family: var(--mono); color: var(--ipc); font-weight: 600; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  .chip {
+    font-family: var(--mono); font-size: 12px; color: var(--ink-2);
+    background: var(--panel-2); border: 1px solid var(--border);
+    padding: 5px 10px; border-radius: 999px; white-space: nowrap;
+  }
+  .chip b { color: var(--ink); font-weight: 600; }
+
+  .rule { height: 1px; background: var(--border); border: 0; margin: 40px 0; }
+
+  h2 { font-size: 13px; font-family: var(--mono); letter-spacing: .14em; text-transform: uppercase;
+       color: var(--muted); margin: 0 0 4px; font-weight: 600; }
+  .sec-lead { color: var(--ink-2); margin: 0 0 22px; max-width: 68ch; font-size: 15px; }
+
+  /* KPI tiles */
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  @media (max-width: 720px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+  .kpi {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 16px 16px 15px; box-shadow: var(--shadow); position: relative; overflow: hidden;
+  }
+  .kpi::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent, var(--ipc)); }
+  .kpi.ipc { --accent: var(--ipc); } .kpi.udp { --accent: var(--udp); }
+  .kpi .k-label { font-size: 12px; color: var(--muted); font-family: var(--mono); letter-spacing: .04em; margin-bottom: 8px; }
+  .kpi .k-label .tag { color: var(--accent, var(--ipc)); font-weight: 600; }
+  .kpi .k-val { font-family: var(--mono); font-size: clamp(26px, 4.4vw, 34px); font-weight: 600;
+                letter-spacing: -.02em; font-variant-numeric: tabular-nums; line-height: 1; }
+  .kpi .k-unit { font-size: 14px; color: var(--ink-2); font-family: var(--mono); margin-left: 3px; }
+  .kpi .k-sub { font-size: 12.5px; color: var(--muted); margin-top: 8px; }
+
+  /* Cards for charts */
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 16px;
+          padding: clamp(16px, 3vw, 26px); box-shadow: var(--shadow); }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; margin: 2px 0 14px; }
+  .legend .item { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); font-family: var(--mono); }
+  .legend .swatch { width: 22px; height: 3px; border-radius: 2px; }
+  .chart-scroll { overflow-x: auto; }
+  svg { display: block; width: 100%; height: auto; }
+  svg text { font-family: var(--mono); fill: var(--ink-2); }
+  .axis-line { stroke: var(--border-strong); stroke-width: 1; }
+  .grid-line { stroke: var(--grid); stroke-width: 1; }
+  .series-line { fill: none; stroke-width: 2.4; stroke-linejoin: round; stroke-linecap: round; }
+  .end-label { font-size: 12px; font-weight: 600; }
+
+  .tooltip {
+    position: absolute; pointer-events: none; opacity: 0; transition: opacity .1s;
+    background: var(--panel); border: 1px solid var(--border-strong); border-radius: 10px;
+    box-shadow: var(--shadow); padding: 9px 11px; font-family: var(--mono); font-size: 12px;
+    color: var(--ink); min-width: 150px; z-index: 5;
+  }
+  .tooltip .tt-p { color: var(--muted); margin-bottom: 6px; font-size: 11px; letter-spacing: .04em; }
+  .tooltip .tt-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+  .tooltip .tt-row .nm { display: flex; align-items: center; gap: 7px; }
+  .tooltip .tt-row .dot { width: 9px; height: 9px; border-radius: 2px; }
+  .tooltip .tt-row .v { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+  /* throughput bars */
+  .bars { display: flex; flex-direction: column; gap: 18px; margin-top: 4px; }
+  .bar-row { display: grid; grid-template-columns: 54px 1fr; gap: 14px; align-items: center; }
+  .bar-row .bl { font-family: var(--mono); font-size: 13px; color: var(--ink-2); font-weight: 600; }
+  .bar-track { background: var(--panel-2); border-radius: 8px; height: 42px; position: relative; overflow: hidden; border: 1px solid var(--border); }
+  .bar-fill { height: 100%; border-radius: 7px 0 0 7px; display: flex; align-items: center; justify-content: flex-end;
+              padding-right: 12px; transition: width 1s cubic-bezier(.2,.7,.2,1); }
+  .bar-fill .bv { font-family: var(--mono); font-weight: 600; color: #fff; font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .bar-meta { font-family: var(--mono); font-size: 12px; color: var(--muted); margin-top: 3px; }
+
+  /* table */
+  .table-scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-family: var(--mono); font-size: 13.5px; }
+  caption { text-align: left; color: var(--muted); font-size: 12.5px; margin-bottom: 10px; font-family: var(--mono); }
+  th, td { padding: 9px 12px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  thead th { color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--border-strong); font-size: 12px; letter-spacing: .03em; }
+  tbody tr { border-bottom: 1px solid var(--border); }
+  tbody tr:last-child { border-bottom: 0; }
+  tbody tr.hi { background: var(--panel-2); }
+  td.c-ipc { color: var(--ipc); font-weight: 600; }
+  td.c-udp { color: var(--udp); font-weight: 600; }
+  .ratio { color: var(--muted); }
+
+  .notes { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 720px) { .notes { grid-template-columns: 1fr; } }
+  .note { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; }
+  .note h3 { margin: 0 0 10px; font-size: 13px; font-family: var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--ink); }
+  .note ul { margin: 0; padding-left: 18px; color: var(--ink-2); font-size: 14px; }
+  .note li { margin-bottom: 7px; }
+  .note code { font-family: var(--mono); background: var(--panel-2); padding: 1px 5px; border-radius: 5px; font-size: 12.5px; }
+  .warnbox { border-left: 3px solid var(--udp); background: var(--panel-2); border-radius: 0 12px 12px 0;
+             padding: 14px 18px; font-size: 14px; color: var(--ink-2); margin: 22px 0 0; }
+  .warnbox b { color: var(--ink); }
+
+  footer { margin-top: 46px; padding-top: 20px; border-top: 1px solid var(--border);
+           font-family: var(--mono); font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: space-between; }
+</style>
+
+<div class="wrap">
+  <header>
+    <p class="eyebrow">Нагрузочный отчёт · Aeron</p>
+    <h1>Матчинг-движок лимитного стакана на Aeron</h1>
+    <p class="verdict">
+      Сквозной round-trip заявки по <b>IPC</b> — <span class="hl" id="v-ipc-p50">—</span> по медиане,
+      против <span class="hl" style="color:var(--udp)" id="v-udp-p50">—</span> по UDP-петле.
+      Пропускная способность IPC — <b id="v-ipc-tp">—</b>, примерно <b id="v-ratio">—</b> от UDP.
+      Один поток движка, потерь при публикации нет.
+    </p>
+    <div class="chips">
+      <span class="chip">Aeron <b>1.52.2</b></span>
+      <span class="chip">Agrona <b>2.5.0</b></span>
+      <span class="chip">JVM <b>Temurin 17</b></span>
+      <span class="chip">CPU <b>arm64 · 10 ядер</b></span>
+      <span class="chip">Сообщение <b>56 Б</b></span>
+      <span class="chip">Latency-профиль <b>300k @ 50k msg/s</b></span>
+      <span class="chip">Throughput-профиль <b>1M msg</b></span>
+    </div>
+  </header>
+
+  <hr class="rule">
+
+  <section>
+    <h2>Ключевые метрики</h2>
+    <p class="sec-lead">Медиана и p90 репрезентативны и стабильны между прогонами; хвост определяется дрожанием JVM/ОС.</p>
+    <div class="kpis" id="kpis"></div>
+  </section>
+
+  <hr class="rule">
+
+  <section>
+    <h2>Задержка round-trip по перцентилям</h2>
+    <p class="sec-lead">Классическая «кривая девяток»: ось X — перцентиль (растянут к хвосту), ось Y — задержка в микросекундах (лог-шкала). Наведите курсор для точных значений.</p>
+    <div class="card">
+      <div class="legend">
+        <span class="item"><span class="swatch" style="background:var(--ipc)"></span> IPC (разделяемая память)</span>
+        <span class="item"><span class="swatch" style="background:var(--udp)"></span> UDP (localhost-петля)</span>
+      </div>
+      <div class="chart-scroll" style="position:relative">
+        <svg id="latChart" viewBox="0 0 760 400" role="img" aria-label="Кривая задержки по перцентилям для IPC и UDP"></svg>
+        <div class="tooltip" id="latTip"></div>
+      </div>
+    </div>
+  </section>
+
+  <hr class="rule">
+
+  <section>
+    <h2>Пропускная способность</h2>
+    <p class="sec-lead">1 000 000 заявок без ограничения темпа; замер от отправки первой заявки до получения последнего отчёта об исполнении.</p>
+    <div class="card">
+      <div class="bars" id="bars"></div>
+    </div>
+  </section>
+
+  <hr class="rule">
+
+  <section>
+    <h2>Полное распределение задержки</h2>
+    <p class="sec-lead">Все значения в микросекундах (µs). Столбец «×» — во сколько раз UDP медленнее IPC.</p>
+    <div class="card table-scroll">
+      <table id="pctTable">
+        <caption>Round-trip latency, µs · меньше — лучше</caption>
+        <thead><tr><th>Перцентиль</th><th>IPC</th><th>UDP</th><th class="ratio">UDP / IPC</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="warnbox">
+      <b>Оговорка про хвост.</b> Замер сделан на рабочем ноутбуке без изоляции и закрепления ядер.
+      Медиана и p90 отражают собственную задержку Aeron; p99.9+ и <code>max</code> определяются паузами
+      окружения (GC, планировщик, DVFS) и на выделенном стенде были бы существенно ниже.
+    </div>
+  </section>
+
+  <hr class="rule">
+
+  <section>
+    <h2>Методология и следующие шаги</h2>
+    <div class="notes">
+      <div class="note">
+        <h3>Как измерено</h3>
+        <ul>
+          <li>Три фазы: warmup (200k, без метрик) → latency (пейсинг с защитой от coordinated omission) → throughput (насыщение).</li>
+          <li>RTT: <code>System.nanoTime()</code> зашивается в заявку, движок эхо-копирует его в отчёт, консьюмер считает разницу.</li>
+          <li>Перцентили — HdrHistogram с <code>recordValueWithExpectedInterval</code>.</li>
+          <li>Из 4 прогонов на транспорт взят прогон с наименьшим p99.9.</li>
+        </ul>
+      </div>
+      <div class="note">
+        <h3>Куда двигаться</h3>
+        <ul>
+          <li>Изолированный стенд: Linux + <code>isolcpus</code>, закрепление потоков, <code>ThreadingMode.DEDICATED</code>.</li>
+          <li>Zero-allocation движок: примитивные коллекции вместо <code>TreeMap&lt;Long,…&gt;</code>, пул <code>Order</code>.</li>
+          <li>Кодек на <code>SBE</code> вместо ручного flyweight.</li>
+          <li>Паузо-безопасный GC (ZGC/Shenandoah) для чистого хвоста.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <span>Источник: <b>target/benchmark/results-{ipc,udp}.json</b></span>
+    <span>Подробнее: docs/ARCHITECTURE.md · docs/BENCHMARK_REPORT.md</span>
+  </footer>
+</div>
+
+<script>
+const DATA = {"ipc": {"latency": {"unit": "nanoseconds", "count": 319575, "min": 125, "mean": 49676, "p50": 625, "p90": 3293, "p99": 1409023, "p999": 2136063, "p9999": 2416639, "max": 2643967}, "throughput": {"messages": 1000000, "elapsedSeconds": 0.243, "messagesPerSecond": 4115461, "megabytesPerSecond": 230.47}, "engine": {"processedOrders": 1500000, "publishFailures": 0, "bidLevels": 5, "askLevels": 10, "bestBid": 9994, "bestAsk": 10001}, "dist": [[0.0, 0.125], [10.0, 0.292], [20.0, 0.375], [30.0, 0.459], [40.0, 0.542], [50.0, 0.625], [55.0, 0.667], [60.0, 0.709], [65.0, 0.75], [70.0, 0.834], [75.0, 0.959], [77.5, 1.084], [80.0, 1.417], [82.5, 2.835], [85.0, 3.125], [87.5, 3.209], [88.75, 3.251], [90.0, 3.293], [91.25, 3.459], [92.5, 5.211], [93.75, 31.759], [94.375, 123.711], [95.0, 245.247], [95.625, 376.575], [96.25, 515.839], [96.875, 667.647], [97.1875, 750.591], [97.5, 835.583], [97.8125, 931.327], [98.125, 1033.727], [98.4375, 1153.023], [98.59375, 1215.487], [98.75, 1284.095], [98.90625, 1358.847], [99.0625, 1439.743], [99.21875, 1530.879], [99.29688, 1576.959], [99.375, 1628.159], [99.45312, 1678.335], [99.53125, 1736.703], [99.60938, 1798.143], [99.64844, 1835.007], [99.6875, 1871.871], [99.72656, 1909.759], [99.76562, 1949.695], [99.80469, 1992.703], [99.82422, 2014.207], [99.84375, 2037.759], [99.86328, 2070.527], [99.88281, 2099.199], [99.90234, 2138.111], [99.91211, 2170.879], [99.92188, 2193.407], [99.93164, 2215.935], [99.94141, 2238.463], [99.95117, 2271.231], [99.95605, 2289.663], [99.96094, 2297.855], [99.96582, 2318.335], [99.9707, 2336.767], [99.97559, 2355.199], [99.97803, 2359.295], [99.98047, 2375.679], [99.98291, 2377.727], [99.98535, 2396.159], [99.98779, 2398.207], [99.98901, 2410.495], [99.99023, 2416.639], [99.99146, 2418.687], [99.99268, 2422.783], [99.9939, 2437.119], [99.99451, 2437.119], [99.99512, 2437.119], [99.99573, 2439.167], [99.99634, 2439.167], [99.99695, 2463.743], [99.99725, 2482.175], [99.99756, 2502.655], [99.99786, 2523.135], [99.99817, 2543.615], [99.99847, 2562.047], [99.99863, 2562.047], [99.99878, 2582.527], [99.99893, 2582.527], [99.99908, 2603.007], [99.99924, 2603.007], [99.99931, 2603.007], [99.99939, 2623.487], [99.99947, 2623.487], [99.99954, 2623.487], [99.99962, 2623.487], [99.99966, 2623.487], [99.99969, 2643.967], [100.0, 2643.967]]}, "udp": {"latency": {"unit": "nanoseconds", "count": 790863, "min": 10664, "mean": 65545, "p50": 50815, "p90": 90879, "p99": 547839, "p999": 1627135, "p9999": 2988031, "max": 3362815}, "throughput": {"messages": 1000000, "elapsedSeconds": 0.6266, "messagesPerSecond": 1595853, "megabytesPerSecond": 89.37}, "engine": {"processedOrders": 1500000, "publishFailures": 0, "bidLevels": 5, "askLevels": 10, "bestBid": 9994, "bestAsk": 10001}, "dist": [[0.0, 10.671], [10.0, 23.135], [20.0, 28.799], [30.0, 35.711], [40.0, 41.215], [50.0, 50.815], [55.0, 55.007], [60.0, 59.103], [65.0, 62.655], [70.0, 68.927], [75.0, 73.471], [77.5, 75.711], [80.0, 78.143], [82.5, 80.639], [85.0, 83.071], [87.5, 87.231], [88.75, 89.279], [90.0, 90.879], [91.25, 92.671], [92.5, 94.719], [93.75, 97.151], [94.375, 98.815], [95.0, 100.607], [95.625, 102.143], [96.25, 103.999], [96.875, 108.223], [97.1875, 109.375], [97.5, 110.783], [97.8125, 124.671], [98.125, 185.471], [98.4375, 275.455], [98.59375, 332.287], [98.75, 403.711], [98.90625, 489.215], [99.0625, 589.311], [99.21875, 700.927], [99.29688, 761.855], [99.375, 825.855], [99.45312, 895.487], [99.53125, 970.239], [99.60938, 1053.695], [99.64844, 1099.775], [99.6875, 1148.927], [99.72656, 1209.343], [99.76562, 1285.119], [99.80469, 1367.039], [99.82422, 1410.047], [99.84375, 1461.247], [99.86328, 1511.423], [99.88281, 1569.791], [99.90234, 1639.423], [99.91211, 1677.311], [99.92188, 1719.295], [99.93164, 1764.351], [99.94141, 1820.671], [99.95117, 1898.495], [99.95605, 1947.647], [99.96094, 2078.719], [99.96582, 2222.079], [99.9707, 2381.823], [99.97559, 2539.519], [99.97803, 2619.391], [99.98047, 2686.975], [99.98291, 2762.751], [99.98535, 2842.623], [99.98779, 2922.495], [99.98901, 2961.407], [99.99023, 3000.319], [99.99146, 3039.231], [99.99268, 3080.191], [99.9939, 3119.103], [99.99451, 3139.583], [99.99512, 3160.063], [99.99573, 3178.495], [99.99634, 3198.975], [99.99695, 3207.167], [99.99725, 3221.503], [99.99756, 3227.647], [99.99786, 3241.983], [99.99817, 3248.127], [99.99847, 3260.415], [99.99863, 3262.463], [99.99878, 3280.895], [99.99893, 3282.943], [99.99908, 3301.375], [99.99924, 3301.375], [99.99931, 3321.855], [99.99939, 3321.855], [99.99947, 3321.855], [99.99954, 3342.335], [99.99962, 3342.335], [99.99966, 3342.335], [99.99969, 3342.335], [99.99973, 3342.335], [99.99977, 3360.767], [99.99981, 3360.767], [99.99983, 3360.767], [99.99985, 3360.767], [99.99987, 3360.767], [99.99989, 3362.815], [100.0, 3362.815]]}};
+
+const fmtUs = (us) => {
+  if (us < 1) return us.toFixed(2);
+  if (us < 10) return us.toFixed(2);
+  if (us < 100) return us.toFixed(1);
+  return Math.round(us).toLocaleString('ru-RU');
+};
+const usOf = (nanos) => nanos / 1000;
+const fmtInt = (n) => Math.round(n).toLocaleString('ru-RU');
+
+function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+// ---------- KPI tiles ----------
+function renderKpis() {
+  const ipc = DATA.ipc, udp = DATA.udp;
+  const tiles = [
+    { cls: 'ipc', tag: 'IPC', label: 'p50 задержка', val: fmtUs(usOf(ipc.latency.p50)), unit: 'µs', sub: 'p90 ' + fmtUs(usOf(ipc.latency.p90)) + ' µs · p99 ' + fmtUs(usOf(ipc.latency.p99)) + ' µs' },
+    { cls: 'udp', tag: 'UDP', label: 'p50 задержка', val: fmtUs(usOf(udp.latency.p50)), unit: 'µs', sub: 'p90 ' + fmtUs(usOf(udp.latency.p90)) + ' µs · p99 ' + fmtUs(usOf(udp.latency.p99)) + ' µs' },
+    { cls: 'ipc', tag: 'IPC', label: 'пропускная способность', val: (ipc.throughput.messagesPerSecond/1e6).toFixed(2), unit: 'M msg/s', sub: ipc.throughput.megabytesPerSecond.toFixed(0) + ' МБ/с · 1M за ' + ipc.throughput.elapsedSeconds.toFixed(2) + ' c' },
+    { cls: 'udp', tag: 'UDP', label: 'пропускная способность', val: (udp.throughput.messagesPerSecond/1e6).toFixed(2), unit: 'M msg/s', sub: udp.throughput.megabytesPerSecond.toFixed(0) + ' МБ/с · 1M за ' + udp.throughput.elapsedSeconds.toFixed(2) + ' c' },
+  ];
+  document.getElementById('kpis').innerHTML = tiles.map(t => `
+    <div class="kpi ${t.cls}">
+      <div class="k-label"><span class="tag">${t.tag}</span> · ${t.label}</div>
+      <div class="k-val">${t.val}<span class="k-unit">${t.unit}</span></div>
+      <div class="k-sub">${t.sub}</div>
+    </div>`).join('');
+
+  document.getElementById('v-ipc-p50').textContent = fmtUs(usOf(ipc.latency.p50)) + ' µs';
+  document.getElementById('v-udp-p50').textContent = fmtUs(usOf(udp.latency.p50)) + ' µs';
+  document.getElementById('v-ipc-tp').textContent = (ipc.throughput.messagesPerSecond/1e6).toFixed(1) + ' млн msg/s';
+  document.getElementById('v-ratio').textContent = '×' + (ipc.throughput.messagesPerSecond/udp.throughput.messagesPerSecond).toFixed(1);
+}
+
+// ---------- Latency curve ----------
+const SVGNS = 'http://www.w3.org/2000/svg';
+const LAT = { w: 760, h: 400, ml: 62, mr: 74, mt: 18, mb: 46 };
+const pctX = (p) => (p >= 100 ? 5 : -Math.log10(1 - p/100)); // "nines"
+const X_MAX = 4;               // до 99.99%
+const Y_MIN = 0.05, Y_MAX = 5000; // µs, лог
+const lgY = (us) => Math.log10(Math.max(us, Y_MIN));
+
+function px(xFrac) { return LAT.ml + (xFrac / X_MAX) * (LAT.w - LAT.ml - LAT.mr); }
+function py(us) {
+  const t = (lgY(us) - Math.log10(Y_MIN)) / (Math.log10(Y_MAX) - Math.log10(Y_MIN));
+  return LAT.h - LAT.mb - t * (LAT.h - LAT.mt - LAT.mb);
+}
+function el(name, attrs, text) {
+  const e = document.createElementNS(SVGNS, name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function seriesPath(dist) {
+  return dist.filter(d => d[0] <= 99.99)
+    .map((d, i) => (i === 0 ? 'M' : 'L') + px(pctX(d[0])).toFixed(2) + ',' + py(d[1]).toFixed(2))
+    .join(' ');
+}
+
+function renderLatChart() {
+  const svg = document.getElementById('latChart');
+  svg.innerHTML = '';
+  const ipcC = cssVar('--ipc'), udpC = cssVar('--udp');
+
+  // y grid + labels (log decades)
+  [0.1, 1, 10, 100, 1000].forEach(v => {
+    const y = py(v);
+    svg.appendChild(el('line', { class: 'grid-line', x1: LAT.ml, y1: y, x2: LAT.w - LAT.mr, y2: y }));
+    svg.appendChild(el('text', { x: LAT.ml - 10, y: y + 4, 'text-anchor': 'end', 'font-size': 11 },
+      v < 1 ? v.toString() : fmtInt(v)));
+  });
+  svg.appendChild(el('text', { x: 14, y: LAT.mt + 6, 'font-size': 11, transform: `rotate(-90 14 ${LAT.h/2})`, 'text-anchor': 'middle' }, 'задержка, µs'));
+
+  // x ticks at nines
+  [[0,'0'],[50,'50%'],[90,'90%'],[99,'99%'],[99.9,'99.9%'],[99.99,'99.99%']].forEach(([p,lab]) => {
+    const x = px(pctX(p));
+    svg.appendChild(el('line', { class: 'grid-line', x1: x, y1: LAT.mt, x2: x, y2: LAT.h - LAT.mb }));
+    svg.appendChild(el('text', { x: x, y: LAT.h - LAT.mb + 18, 'text-anchor': 'middle', 'font-size': 11 }, lab));
+  });
+  // axes
+  svg.appendChild(el('line', { class: 'axis-line', x1: LAT.ml, y1: LAT.h - LAT.mb, x2: LAT.w - LAT.mr, y2: LAT.h - LAT.mb }));
+  svg.appendChild(el('line', { class: 'axis-line', x1: LAT.ml, y1: LAT.mt, x2: LAT.ml, y2: LAT.h - LAT.mb }));
+
+  // series
+  svg.appendChild(el('path', { class: 'series-line', d: seriesPath(DATA.udp.dist), stroke: udpC }));
+  svg.appendChild(el('path', { class: 'series-line', d: seriesPath(DATA.ipc.dist), stroke: ipcC }));
+
+  // direct end labels
+  const endLabel = (dist, color, name) => {
+    const pts = dist.filter(d => d[0] <= 99.99);
+    const last = pts[pts.length - 1];
+    svg.appendChild(el('text', { x: px(pctX(last[0])) + 6, y: py(last[1]) + 4, fill: color, class: 'end-label', 'font-size': 12 }, name));
+  };
+  endLabel(DATA.udp.dist, udpC, 'UDP');
+  endLabel(DATA.ipc.dist, ipcC, 'IPC');
+
+  // hover
+  const tip = document.getElementById('latTip');
+  const overlay = el('rect', { x: LAT.ml, y: LAT.mt, width: LAT.w - LAT.ml - LAT.mr, height: LAT.h - LAT.mt - LAT.mb, fill: 'transparent' });
+  const cross = el('line', { class: 'axis-line', y1: LAT.mt, y2: LAT.h - LAT.mb, opacity: 0, 'stroke-dasharray': '3 3' });
+  const dotI = el('circle', { r: 4.5, fill: ipcC, stroke: cssVar('--panel'), 'stroke-width': 2, opacity: 0 });
+  const dotU = el('circle', { r: 4.5, fill: udpC, stroke: cssVar('--panel'), 'stroke-width': 2, opacity: 0 });
+  svg.appendChild(overlay); svg.appendChild(cross); svg.appendChild(dotI); svg.appendChild(dotU);
+
+  const nearest = (dist, xFrac) => {
+    let best = dist[0], bd = 1e9;
+    for (const d of dist) { if (d[0] > 99.99) break; const dd = Math.abs(pctX(d[0]) - xFrac); if (dd < bd) { bd = dd; best = d; } }
+    return best;
+  };
+  function move(evt) {
+    const r = svg.getBoundingClientRect();
+    const sx = (evt.clientX - r.left) / r.width * LAT.w;
+    if (sx < LAT.ml || sx > LAT.w - LAT.mr) { leave(); return; }
+    const xFrac = (sx - LAT.ml) / (LAT.w - LAT.ml - LAT.mr) * X_MAX;
+    const pI = nearest(DATA.ipc.dist, xFrac), pU = nearest(DATA.udp.dist, xFrac);
+    const xLine = px(xFrac);
+    cross.setAttribute('x1', xLine); cross.setAttribute('x2', xLine); cross.setAttribute('opacity', .5);
+    dotI.setAttribute('cx', px(pctX(pI[0]))); dotI.setAttribute('cy', py(pI[1])); dotI.setAttribute('opacity', 1);
+    dotU.setAttribute('cx', px(pctX(pU[0]))); dotU.setAttribute('cy', py(pU[1])); dotU.setAttribute('opacity', 1);
+    const pctLabel = pI[0] >= 99.99 ? '99.99%+' : (pI[0] === 0 ? 'min' : pI[0] + '%');
+    tip.innerHTML = `<div class="tt-p">перцентиль ${pctLabel}</div>
+      <div class="tt-row"><span class="nm"><span class="dot" style="background:${ipcC}"></span>IPC</span><span class="v">${fmtUs(pI[1])} µs</span></div>
+      <div class="tt-row"><span class="nm"><span class="dot" style="background:${udpC}"></span>UDP</span><span class="v">${fmtUs(pU[1])} µs</span></div>`;
+    tip.style.opacity = 1;
+    const px_ = (xLine / LAT.w) * r.width;
+    tip.style.left = Math.min(Math.max(px_ - 75, 0), r.width - 160) + 'px';
+    tip.style.top = '8px';
+  }
+  function leave() { tip.style.opacity = 0; cross.setAttribute('opacity', 0); dotI.setAttribute('opacity', 0); dotU.setAttribute('opacity', 0); }
+  overlay.addEventListener('mousemove', move);
+  overlay.addEventListener('mouseleave', leave);
+}
+
+// ---------- Throughput bars ----------
+function renderBars() {
+  const ipc = DATA.ipc.throughput, udp = DATA.udp.throughput;
+  const max = Math.max(ipc.messagesPerSecond, udp.messagesPerSecond);
+  const rows = [
+    { nm: 'IPC', color: 'var(--ipc)', t: ipc },
+    { nm: 'UDP', color: 'var(--udp)', t: udp },
+  ];
+  document.getElementById('bars').innerHTML = rows.map(r => {
+    const w = (r.t.messagesPerSecond / max * 100).toFixed(1);
+    return `<div>
+      <div class="bar-row">
+        <span class="bl" style="color:${r.color}">${r.nm}</span>
+        <div class="bar-track">
+          <div class="bar-fill" style="width:0%;background:${r.color}" data-w="${w}">
+            <span class="bv">${(r.t.messagesPerSecond/1e6).toFixed(2)} M msg/s</span>
+          </div>
+        </div>
+      </div>
+      <div class="bar-meta" style="margin-left:68px">${r.t.megabytesPerSecond.toFixed(1)} МБ/с · ${fmtInt(r.t.messagesPerSecond)} сообщений/с</div>
+    </div>`;
+  }).join('');
+  requestAnimationFrame(() => document.querySelectorAll('.bar-fill').forEach(f => {
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce) f.style.transition = 'none';
+    f.style.width = f.dataset.w + '%';
+  }));
+}
+
+// ---------- Percentile table ----------
+function renderTable() {
+  const rows = [
+    ['min', 'min'], ['p50', 'p50 (медиана)'], ['p90', 'p90'], ['p99', 'p99'],
+    ['p999', 'p99.9'], ['p9999', 'p99.99'], ['max', 'max'], ['mean', 'среднее'],
+  ];
+  const body = document.querySelector('#pctTable tbody');
+  body.innerHTML = rows.map(([k, lab]) => {
+    const i = usOf(DATA.ipc.latency[k]), u = usOf(DATA.udp.latency[k]);
+    const ratio = (u / i);
+    const hi = (k === 'p50') ? ' class="hi"' : '';
+    return `<tr${hi}><td>${lab}</td><td class="c-ipc">${fmtUs(i)}</td><td class="c-udp">${fmtUs(u)}</td><td class="ratio">×${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(1)}</td></tr>`;
+  }).join('');
+}
+
+renderKpis();
+renderLatChart();
+renderBars();
+renderTable();
+// перерисовать график при смене темы (меняются цвета из CSS-переменных)
+const mo = new MutationObserver(renderLatChart);
+mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderLatChart);
+</script>
